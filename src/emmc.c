@@ -90,9 +90,9 @@ void led(int on, struct EMMCBase *EMMCBase)
         {
             ULONG g = rd32(EMMCBase->emmc_GioAon, 0x04);
             if (on)
-                g &= ~EMMC_BCM2712_GIO_ACT_LED; /* Active-low: 0 = ON */
+                g |= EMMC_BCM2712_GIO_ACT_LED;  /* Active-high: 1 = ON */
             else
-                g |= EMMC_BCM2712_GIO_ACT_LED;  /* Active-low: 1 = OFF */
+                g &= ~EMMC_BCM2712_GIO_ACT_LED; /* Active-high: 0 = OFF */
             wr32(EMMCBase->emmc_GioAon, 0x04, g);
         }
         return;
