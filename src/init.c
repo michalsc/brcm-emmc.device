@@ -6,12 +6,13 @@
 #include <proto/expansion.h>
 #include <proto/devicetree.h>
 #include <proto/gic400.h>
+#include <proto/mailbox.h>
 #include <inline/alib.h>
+#include <resources/mailbox.h>
 
 #include "emmc.h"
 #include "findtoken.h"
 #include "hardware.h"
-#include "mbox.h"
 
 extern const char deviceName[];
 extern const char deviceIdString[];
@@ -125,9 +126,6 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             EMMCBase->emmc_ConfigDev = binding.cb_ConfigDev;
             EMMCBase->emmc_ROMBase = binding.cb_ConfigDev->cd_BoardAddr;
 
-            EMMCBase->emmc_RequestBase = AllocMem(256*4, MEMF_FAST);
-            EMMCBase->emmc_Request = (ULONG *)(((intptr_t)EMMCBase->emmc_RequestBase + 127) & ~127);
-
             EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Type = NT_DEVICE;
             EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Pri = EMMC_PRIORITY;
             EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Name = (STRPTR)deviceName;
@@ -150,6 +148,14 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             EMMCBase->emmc_NeedEnsure = 1;
             
             find_hardware(EMMCBase, DeviceTreeBase);
+
+            /* Before version 1.3 the calls do not tell that the firmware refused a request */
+            struct Library *MailboxBase = OpenResource(MAILBOXNAME);
+            if (MailboxBase != NULL &&
+                (MailboxBase->lib_Version > 1 || (MailboxBase->lib_Version == 1 && MailboxBase->lib_Revision >= 3)))
+            {
+                EMMCBase->emmc_MailboxBase = MailboxBase;
+            }
 
             InitSemaphore(&EMMCBase->emmc_Lock);
             EMMCBase->emmc_Port.mp_Flags = PA_SIGNAL;
@@ -239,7 +245,6 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             }
 
             if (EMMCBase->emmc_Verbose > 0) {
-                bug("[brcm-emmc] Mailbox at %08lx\n", (ULONG)EMMCBase->emmc_MailBox);
                 bug("[brcm-emmc] EMMC regs at %08lx\n", (ULONG)EMMCBase->emmc_Regs);
                 bug("[brcm-emmc] Interrupt %ld type %ld\n", EMMCBase->emmc_IntNumber, EMMCBase->emmc_IntType);
                 bug("[brcm-emmc] DMA reaches %08lx to %08lx\n", EMMCBase->emmc_DMAStart, EMMCBase->emmc_DMAEnd);
@@ -261,8 +266,15 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                 disabled = 1;
             }
 
-            /* If both sd_MailBox and sd_SDHC are set, everything went OK and now we can add the device */
-            if (EMMCBase->emmc_MailBox != NULL && EMMCBase->emmc_Regs != NULL && disabled == 0)
+            /* The firmware switches the power and the clock of the card, except on BCM2712 */
+            if (EMMCBase->emmc_MailboxBase == NULL && !EMMCBase->emmc_IsBCM2712)
+            {
+                bug("[brcm-emmc] mailbox.resource 1.3 not found\n");
+                disabled = 1;
+            }
+
+            /* If emmc_Regs is set, everything went OK and now we can add the device */
+            if (EMMCBase->emmc_Regs != NULL && disabled == 0)
             {
                 AddDevice((struct Device *)EMMCBase);
 
@@ -282,8 +294,8 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                 /* Enable eMMC clock */
                 if (!EMMCBase->emmc_IsBCM2712)
                 {
-                    set_clock_state(0x0c, 1, EMMCBase);
-                    set_clock_state(1, 1, EMMCBase);
+                    MB_SetClockState(MB_CLOCK_EMMC2, 1);
+                    MB_SetClockState(MB_CLOCK_EMMC, 1);
                 }
 
                 if (emmc_card_init(EMMCBase) == 0)
@@ -429,7 +441,6 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                     return NULL instead
                 */
                 CloseDevice((struct IORequest *)&EMMCBase->emmc_TimeReq);
-                FreeMem(EMMCBase->emmc_RequestBase, 256*4);
                 if (table_memory != NULL)
                     FreeMem(table_memory, ADMA2_TABLE_SIZE + 64);
                 if (bounce_memory != NULL)

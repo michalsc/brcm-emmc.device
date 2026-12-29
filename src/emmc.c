@@ -1,9 +1,19 @@
 #include <exec/types.h>
 #include <exec/execbase.h>
 #include <proto/exec.h>
+#include <proto/mailbox.h>
+#include <resources/mailbox.h>
 #include <stdint.h>
 #include "emmc.h"
-#include "mbox.h"
+
+/* What the firmware does with the power of the card: off or on, bit 1 asks it to wait until it is done */
+#define SD_POWER_OFF        2
+#define SD_POWER_ON         3
+
+/* Pin of the GPIO expander on a Pi 4 and CM4 which switches the power of the card */
+#define EXPANDER_SD_POWER   6
+
+#define SD_BASE_CLOCK       250000000
 
 int emmc_power_cycle(struct EMMCBase *EMMCBase)
 {
@@ -37,15 +47,17 @@ int emmc_power_cycle(struct EMMCBase *EMMCBase)
         return 0;
     }
 
+    APTR MailboxBase = EMMCBase->emmc_MailboxBase;
+
     bug("[brcm-emmc]   power OFF\n");
-    set_power_state(0, 2, EMMCBase);
-    set_extgpio_state(6, 0, EMMCBase);
+    MB_SetPowerState(MB_POWER_SDCARD, SD_POWER_OFF);
+    MB_SetGPIOState(EXPANDER_SD_POWER, 0);
 
     delay(500000, EMMCBase);
 
     bug("[brcm-emmc]   power ON\n");
-    set_extgpio_state(6, 1, EMMCBase);
-    return set_power_state(0, 3, EMMCBase);
+    MB_SetGPIOState(EXPANDER_SD_POWER, 1);
+    return MB_SetPowerState(MB_POWER_SDCARD, SD_POWER_ON);
 }
 
 static void bcm2712_sdhci_post_reset(struct EMMCBase *EMMCBase, ULONG pin_sel)
@@ -64,6 +76,7 @@ static void bcm2712_sdhci_post_reset(struct EMMCBase *EMMCBase, ULONG pin_sel)
     }
 }
 
+/* The rate in Hz that the divider of the controller starts from, or 0 if the firmware refuses to tell it */
 static uint32_t emmc_get_base_clock(struct EMMCBase *EMMCBase)
 {
     if (EMMCBase->emmc_IsBCM2712)
@@ -72,13 +85,25 @@ static uint32_t emmc_get_base_clock(struct EMMCBase *EMMCBase)
         return clk ? clk : 200000000;
     }
 
-    // Set eMMC clock to 200MHz
-    set_clock_rate(12, 250000000, EMMCBase);
-    set_clock_rate(1, 250000000, EMMCBase);
+    APTR MailboxBase = EMMCBase->emmc_MailboxBase;
 
-    // Get the base clock rate
+    // Set eMMC clock to 250MHz
+    MB_SetClockRate(MB_CLOCK_EMMC2, SD_BASE_CLOCK);
+    MB_SetClockRate(MB_CLOCK_EMMC, SD_BASE_CLOCK);
+
+    /*
+        Get the base clock rate, the measured one: it is a few hundred Hz above the one set above, and
+        emmc_get_clock_divider() makes 62.5 MHz of it for the 50 MHz of a high speed card. Of exactly 250 MHz it
+        makes 31.25 MHz.
+    */
     uint32_t base_clock = 0;
-    while (base_clock == 0) base_clock = get_clock_rate(12, EMMCBase);
+    while (base_clock == 0) base_clock = MB_GetClockRate(MB_CLOCK_EMMC2);
+
+    if (base_clock == MB_FAILED)
+    {
+        bug("[brcm-emmc] The firmware does not tell the rate of the SD clock\n");
+        return 0;
+    }
     return base_clock;
 }
 
@@ -731,6 +756,8 @@ int emmc_microsd_init(struct EMMCBase *EMMCBase)
     wr32(EMMCBase->emmc_Regs, EMMC_CONTROL2, 0);
 
     uint32_t base_clock = emmc_get_base_clock(EMMCBase);
+    if (base_clock == 0)
+        return -1;
 
     bug("[brcm-emmc] Base clock: %ld Hz\n", base_clock);
 
@@ -1178,6 +1205,8 @@ int emmc_card_init(struct EMMCBase *EMMCBase)
     wr32(EMMCBase->emmc_Regs, EMMC_CONTROL2, 0);
 
     uint32_t base_clock = emmc_get_base_clock(EMMCBase);
+    if (base_clock == 0)
+        return -1;
 
     bug("[brcm-emmc] Base clock: %ld Hz\n", base_clock);
 

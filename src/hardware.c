@@ -95,7 +95,6 @@ void find_hardware(struct EMMCBase *EMMCBase, APTR DeviceTreeBase)
 {
     /* On an error the address is not changed, it stays NULL */
     DT_GetRegAddress(DT_FindKeyByCompatible(NULL, "brcm,bcm2835-system-timer"), 0, &EMMCBase->emmc_TimerBase, NULL);
-    DT_GetRegAddress(DT_FindKeyByCompatible(NULL, "brcm,bcm2835-mbox"), 0, &EMMCBase->emmc_MailBox, NULL);
 
     APTR sd = DT_FindKeyByCompatible(NULL, "brcm,bcm2711-emmc2");
 
