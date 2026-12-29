@@ -84,26 +84,24 @@ static uint32_t emmc_get_base_clock(struct EMMCBase *EMMCBase)
 
 void led(int on, struct EMMCBase *EMMCBase)
 {
+    if (EMMCBase->emmc_LedGpio == NULL)
+        return;
+
     if (EMMCBase->emmc_IsBCM2712)
     {
-        if (EMMCBase->emmc_GioAon != NULL)
-        {
-            ULONG g = rd32(EMMCBase->emmc_GioAon, 0x04);
-            if (on)
-                g |= EMMC_BCM2712_GIO_ACT_LED;  /* Active-high: 1 = ON */
-            else
-                g &= ~EMMC_BCM2712_GIO_ACT_LED; /* Active-high: 0 = OFF */
-            wr32(EMMCBase->emmc_GioAon, 0x04, g);
-        }
+        ULONG g = rd32(EMMCBase->emmc_LedGpio, 0x04);
+
+        /* 1 = ON, although the device tree says active-low */
+        if (on)
+            g |= EMMCBase->emmc_LedMask;
+        else
+            g &= ~EMMCBase->emmc_LedMask;
+        wr32(EMMCBase->emmc_LedGpio, 0x04, g);
         return;
     }
 
-    if (on) {
-        wr32((APTR)0xf2200000, 0x20, 1 << 10);
-    }
-    else {
-        wr32((APTR)0xf2200000, 0x2c, 1 << 10);
-    }
+    /* GPSET1 and GPCLR1, for the pins from 32 on */
+    wr32(EMMCBase->emmc_LedGpio, on ? 0x20 : 0x2c, EMMCBase->emmc_LedMask);
 }
 
 int adma2_build_table(ADMA2Desc *descs, uint32_t phys_addr, uint32_t byte_len)
@@ -228,7 +226,7 @@ void cmd_int(ULONG cmd, ULONG arg, ULONG timeout, struct EMMCBase *EMMCBase)
         ADMA2Desc *desc = EMMCBase->emmc_ADMA2Table;
         ULONG length = 0;
         
-        int desc_count = adma2_build_table(desc, (uint32_t)EMMCBase->emmc_Buffer, EMMCBase->emmc_BlockSize * EMMCBase->emmc_BlocksToTransfer);
+        int desc_count = adma2_build_table(desc, (uint32_t)EMMCBase->emmc_Buffer + EMMCBase->emmc_DMAOffset, EMMCBase->emmc_BlockSize * EMMCBase->emmc_BlocksToTransfer);
         
         if (EMMCBase->emmc_Verbose > 1) {
             bug("[brcm-emmc] ADMA2 Table built with %ld entries:\n", desc_count);
@@ -241,7 +239,7 @@ void cmd_int(ULONG cmd, ULONG arg, ULONG timeout, struct EMMCBase *EMMCBase)
 
         CachePreDMA(desc, &length, DMA_ReadFromRAM);
 
-        wr32(EMMCBase->emmc_Regs, EMMC_ADMA_SA, (uint32_t)desc);
+        wr32(EMMCBase->emmc_Regs, EMMC_ADMA_SA, (uint32_t)desc + EMMCBase->emmc_DMAOffset);
     }
 
     uint32_t blksizecnt = EMMCBase->emmc_BlockSize | (EMMCBase->emmc_BlocksToTransfer << 16);
@@ -1511,7 +1509,7 @@ int ensure_data_mode(struct EMMCBase *EMMCBase)
 static int emmc_do_data_command(int is_write, uint8_t *buf, uint32_t buf_size, uint32_t block_no, struct EMMCBase *EMMCBase)
 {
     struct ExecBase *SysBase = EMMCBase->emmc_SysBase;
-    BOOL do_dma = (ULONG)buf >= 0x01000000 && (ULONG)buf < 0x80000000;
+    BOOL do_dma = emmc_dma_reaches(buf, buf_size, EMMCBase);
 
     // This is as per HCSS 3.7.2.1
     if(buf_size < EMMCBase->emmc_BlockSize)

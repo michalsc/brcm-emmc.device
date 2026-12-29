@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14.0)
-project(brcm-emmc VERSION 2.0.0)
+project(brcm-emmc VERSION 2.1.0)
 
 include(cmake/bin2h.cmake)
 include(cmake/verstring.cmake)
@@ -23,6 +23,7 @@ add_executable(brcm-emmc.device
     src/extfunc.c
     src/open.c
     src/findtoken.c
+    src/hardware.c
     src/mbox.c
     src/emmc.c
     src/unittask.c

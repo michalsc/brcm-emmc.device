@@ -10,6 +10,7 @@
 
 #include "emmc.h"
 #include "findtoken.h"
+#include "hardware.h"
 #include "mbox.h"
 
 extern const char deviceName[];
@@ -27,30 +28,6 @@ void EMMC_InterruptHandler(REGARG(struct EMMCBase *EMMCBase, "a1"), REGARG(struc
     }
     /* Mask interrupts again */
     wr32(EMMCBase->emmc_Regs, EMMC_IRPT_EN, 0);
-}
-
-/*
-    Some properties, like e.g. #size-cells, are not always available in a key, but in that case the properties
-    should be searched for in the parent. The process repeats recursively until either root key is found
-    or the property is found, whichever occurs first
-*/
-CONST_APTR GetPropValueRecursive(APTR key, CONST_STRPTR property, APTR DeviceTreeBase)
-{
-    do {
-        /* Find the property first */
-        APTR prop = DT_FindProperty(key, property);
-
-        if (prop)
-        {
-            /* If property is found, get its value and exit */
-            return DT_GetPropValue(prop);
-        }
-        
-        /* Property was not found, go to the parent and repeat */
-        key = DT_GetParent(key);
-    } while (key);
-
-    return NULL;
 }
 
 void* memcpy(void *dest, const void *source, long unsigned int size)
@@ -84,69 +61,6 @@ void delay(ULONG us, struct EMMCBase *EMMCBase)
 #endif
 }
 
-int strcmp(const char *s1, const char *s2)
-{
-    while (*s1 == *s2++) {
-        if (*s1++ == '\0') {
-            return (0);
-        }
-    }
-    return (*(const unsigned char *)s1 - *(const unsigned char *)(s2 - 1));
-}
-
-static APTR FindDevice(const char *name, APTR DeviceTreeBase)
-{
-    APTR result = NULL;
-    APTR key;
-
-    /* VideoCore address of the mailbox, translated to the m68k physical address below */
-    if ((key = DT_OpenKey("/__symbols__")) != NULL)
-    {
-        CONST_STRPTR timer_alias = DT_GetPropValue(DT_FindProperty(key, name));
-
-        DT_CloseKey(key);
-
-        if (timer_alias != NULL && (key = DT_OpenKey(timer_alias)) != NULL)
-        {
-            int address_cells = 1;
-            int cpu_address_cells = 1;
-
-            const ULONG *addr = GetPropValueRecursive(key, "#address-cells", DeviceTreeBase);
-            const ULONG *cpu_addr = DT_GetPropValue(DT_FindProperty(DT_OpenKey("/"), "#address-cells"));
-            const ULONG *reg = DT_GetPropValue(DT_FindProperty(key, "reg"));
-            APTR soc = DT_GetParent(key);
-            const ULONG *ranges = (soc != NULL) ? DT_GetPropValue(DT_FindProperty(soc, "ranges")) : NULL;
-
-            if (addr != NULL)
-                address_cells = *addr;
-
-            if (cpu_addr != NULL)
-                cpu_address_cells = *cpu_addr;
-
-            if (reg != NULL && ranges != NULL)
-            {
-                /* ranges is <child-address parent-address size>: the VideoCore side first, then the CPU side */
-                ULONG phys_vc4 = ranges[address_cells - 1];
-                ULONG phys_cpu = ranges[address_cells + cpu_address_cells - 1];
-                int i;
-                BOOL fits = TRUE;
-
-                /* Any non zero word above the lowest one of the CPU address is beyond 4 GB */
-                for (i = 0; i < cpu_address_cells - 1; i++)
-                {
-                    if (ranges[address_cells + i] != 0)
-                        fits = FALSE;
-                }
-
-                if (fits)
-                    result = (APTR)(reg[address_cells - 1] - phys_vc4 + phys_cpu);
-            }
-        }
-    }
-
-    return result;
-}
-
 APTR Init(struct ExecBase *SysBase asm("a6"))
 {
     struct DeviceTreeBase *DeviceTreeBase = NULL;
@@ -158,7 +72,8 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
 
     DeviceTreeBase = OpenResource("devicetree.resource");
 
-    if (DeviceTreeBase != NULL)
+    /* The functions which translate addresses came with version 2 */
+    if (DeviceTreeBase != NULL && ((struct Library *)DeviceTreeBase)->lib_Version >= 2)
     {
         APTR base_pointer = NULL;
     
@@ -234,9 +149,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
 
             EMMCBase->emmc_NeedEnsure = 1;
             
-            EMMCBase->emmc_TimerBase = FindDevice("system_timer", DeviceTreeBase);
-            if (EMMCBase->emmc_TimerBase == NULL)
-                EMMCBase->emmc_TimerBase = (APTR)0xf2003000;
+            find_hardware(EMMCBase, DeviceTreeBase);
 
             InitSemaphore(&EMMCBase->emmc_Lock);
             EMMCBase->emmc_Port.mp_Flags = PA_SIGNAL;
@@ -258,7 +171,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             }
             else
             {
-                if (strcmp(DT_GetPropValue(DT_FindProperty(key, "status")), "disabled") == 0) {
+                if (!DT_IsAvailable(key)) {
                     bug("[brcm-emmc] brcm-emmc.device disabled by user\n");
                     disabled = 1;
                 }
@@ -269,7 +182,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                     EMMCBase->emmc_DisableHighSpeed = 1;
                 }
 
-                ULONG verbose = *(ULONG*)DT_GetPropValue(DT_FindProperty(key, "verbose"));
+                ULONG verbose = DT_GetPropULONG(key, "verbose", 0);
                 if (verbose > 10) {
                     verbose = 10;
                 }
@@ -278,7 +191,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                     bug("[brcm-emmc] Verbose level set to %ld by user\n", verbose);
                 }
 
-                ULONG unit0 = *(ULONG*)DT_GetPropValue(DT_FindProperty(key, "whole-drive-access"));
+                ULONG unit0 = DT_GetPropULONG(key, "whole-drive-access", 1);
                 switch (unit0) {
                     case 1:
                         EMMCBase->emmc_ReadOnlyUnit0 = 1;
@@ -299,7 +212,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                         break;
                 }
 
-                ULONG clock = *(ULONG*)DT_GetPropValue(DT_FindProperty(key, "hs-clock-mhz"));
+                ULONG clock = DT_GetPropULONG(key, "hs-clock-mhz", 50);
                 if (clock != 50 && clock > 0 && clock < 200)
                 {
                     bug("[brcm-emmc] Overclocking to %ld MHz requested\n", clock);
@@ -325,161 +238,27 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                 }
             }
 
-            /* Get VC4 physical address of mailbox interface. Subsequently it will be translated to m68k physical address */
-            key = DT_OpenKey("/aliases");
-            if (key)
-            {
-                CONST_STRPTR mbox_alias = DT_GetPropValue(DT_FindProperty(key, "mailbox"));
-
-                DT_CloseKey(key);
-               
-                if (mbox_alias != NULL)
-                {
-                    key = DT_OpenKey(mbox_alias);
-
-                    if (key)
-                    {
-                        int size_cells = 1;
-                        int address_cells = 1;
-
-                        const ULONG * siz = GetPropValueRecursive(key, "#size-cells", DeviceTreeBase);
-                        const ULONG * addr = GetPropValueRecursive(key, "#address-cells", DeviceTreeBase);
-
-                        if (siz != NULL)
-                            size_cells = *siz;
-                        
-                        if (addr != NULL)
-                            address_cells = *addr;
-
-                        const ULONG *reg = DT_GetPropValue(DT_FindProperty(key, "reg"));
-
-                        EMMCBase->emmc_MailBox = (APTR)reg[address_cells - 1];
-
-                        DT_CloseKey(key);
-                    }
-                }
-                DT_CloseKey(key);
+            if (EMMCBase->emmc_Verbose > 0) {
+                bug("[brcm-emmc] Mailbox at %08lx\n", (ULONG)EMMCBase->emmc_MailBox);
+                bug("[brcm-emmc] EMMC regs at %08lx\n", (ULONG)EMMCBase->emmc_Regs);
+                bug("[brcm-emmc] Interrupt %ld type %ld\n", EMMCBase->emmc_IntNumber, EMMCBase->emmc_IntType);
+                bug("[brcm-emmc] DMA reaches %08lx to %08lx\n", EMMCBase->emmc_DMAStart, EMMCBase->emmc_DMAEnd);
             }
 
-            /* Open /aliases and find out the "link" to the emmc */
-            key = DT_OpenKey("/aliases");
-            if (key)
+            /* The controller reads the descriptors by DMA, and unaligned data goes through the bounce buffer */
+            if (EMMCBase->emmc_UseDMA &&
+                !(emmc_dma_reaches(EMMCBase->emmc_ADMA2Table, ADMA2_TABLE_SIZE, EMMCBase) &&
+                  emmc_dma_reaches(EMMCBase->emmc_BounceBuffer, BOUNCE_BUFFER_SIZE, EMMCBase)))
             {
-                CONST_STRPTR mmc_alias = DT_GetPropValue(DT_FindProperty(key, "emmc2bus"));
-
-                DT_CloseKey(key);
-               
-                if (mmc_alias != NULL)
-                {
-                    /* Open the alias and find out the MMIO VC4 physical base address */
-                    APTR emmckey = DT_OpenKey(mmc_alias);
-                    APTR key = NULL;
-
-                    if (emmckey)
-                    {
-                        while((key = DT_GetChild(emmckey, key)))
-                        {
-                            bug("[brcm-emmc] Checking key %s\n", (ULONG)DT_GetKeyName(key));
-                            if (strcmp(DT_GetKeyName(key), "mmc") == '@')
-                            {
-                                bug("[brcm-emmc] Key match!\n");
-                                break;
-                            }
-                        }
-
-                        if (key) {
-                            int size_cells = 1;
-                            int address_cells = 1;
-
-                            const ULONG * siz = GetPropValueRecursive(key, "#size-cells", DeviceTreeBase);
-                            const ULONG * addr = GetPropValueRecursive(key, "#address-cells", DeviceTreeBase);
-
-                            if (siz != NULL)
-                                size_cells = *siz;
-                            
-                            if (addr != NULL)
-                                address_cells = *addr;
-
-                            const ULONG *reg = DT_GetPropValue(DT_FindProperty(key, "reg"));
-                            EMMCBase->emmc_Regs = (APTR)reg[address_cells - 1];
-                            
-                            /* 
-                                We know emmc has only one GIC interrupt, so extract it without checking
-                                size of interrupt array
-                            */
-                            const ULONG *ints = DT_GetPropValue(DT_FindProperty(key, "interrupts"));
-                            EMMCBase->emmc_IntNumber = ints[1];
-                            EMMCBase->emmc_IntType = ints[2] & 0xf;
-
-                            if (ints[0] == 0) {
-                                bug("[brcm-emmc] Interrupt is SPI with number %ld type %ld\n", EMMCBase->emmc_IntNumber, EMMCBase->emmc_IntType);
-                                EMMCBase->emmc_IntNumber += 32;
-                            } else {
-                                bug("[brcm-emmc] Interrupt is PPI with number %ld type %ld\n", EMMCBase->emmc_IntNumber, EMMCBase->emmc_IntType);
-                                EMMCBase->emmc_IntNumber += 16;
-                            }
-                            DT_CloseKey(key);
-                        }
-                        DT_CloseKey(emmckey);
-                    }
-                }               
-                DT_CloseKey(key);
+                bug("[brcm-emmc] The controller does not reach the buffers, DMA is not used\n");
+                EMMCBase->emmc_UseDMA = 0;
             }
 
-            /* Fallback for BCM2712 (Pi 5 / CM5): SDHCI @ 0xf2fff000, GIO_AON @ 0xf2517c00 */
-            if (EMMCBase->emmc_Regs == NULL)
+            /* Without the timer the first delay would never end */
+            if (EMMCBase->emmc_TimerBase == NULL)
             {
-                APTR pi5_mmio = DT_OpenKey("/emu68/bcm2712-mmio");
-                if (pi5_mmio != NULL)
-                {
-                    DT_CloseKey(pi5_mmio);
-                    EMMCBase->emmc_IsBCM2712 = 1;
-                    EMMCBase->emmc_Regs = (APTR)0xf2fff000;
-                    EMMCBase->emmc_GioAon = (APTR)0xf2517c00;
-                    if (EMMCBase->emmc_MailBox == NULL)
-                        EMMCBase->emmc_MailBox = (APTR)0xf4013880;
-                    bug("[brcm-emmc] BCM2712 SDHCI @ %08lx, Mailbox @ %08lx\n",
-                        (ULONG)EMMCBase->emmc_Regs, (ULONG)EMMCBase->emmc_MailBox);
-                }
-            }
-
-            /* Open /soc key and learn about VC4 to CPU mapping. Use it to adjust the addresses obtained above */
-            key = EMMCBase->emmc_IsBCM2712 ? NULL : DT_OpenKey("/soc");
-            if (key)
-            {
-                int size_cells = 1;
-                int address_cells = 1;
-                int cpu_address_cells = 1;
-
-                const ULONG * siz = GetPropValueRecursive(key, "#size-cells", DeviceTreeBase);
-                const ULONG * addr = GetPropValueRecursive(key, "#address-cells", DeviceTreeBase);
-                const ULONG * cpu_addr = DT_GetPropValue(DT_FindProperty(DT_OpenKey("/"), "#address-cells"));
-            
-                if (siz != NULL)
-                    size_cells = *siz;
-                
-                if (addr != NULL)
-                    address_cells = *addr;
-
-                if (cpu_addr != NULL)
-                    cpu_address_cells = *cpu_addr;
-
-                const ULONG *reg = DT_GetPropValue(DT_FindProperty(key, "ranges"));
-
-                ULONG phys_vc4 = reg[address_cells - 1];
-                ULONG phys_cpu = reg[address_cells + cpu_address_cells - 1];
-
-                if (EMMCBase->emmc_MailBox != 0)
-                    EMMCBase->emmc_MailBox = (APTR)((ULONG)EMMCBase->emmc_MailBox - phys_vc4 + phys_cpu);
-                if (EMMCBase->emmc_Regs != 0)
-                    EMMCBase->emmc_Regs = (APTR)((ULONG)EMMCBase->emmc_Regs - phys_vc4 + phys_cpu);
-
-                if (EMMCBase->emmc_Verbose > 0) {
-                    bug("[brcm-emmc] Mailbox at %08lx\n", (ULONG)EMMCBase->emmc_MailBox);
-                    bug("[brcm-emmc] EMMC regs at %08lx\n", (ULONG)EMMCBase->emmc_Regs);
-                }
-
-                DT_CloseKey(key);
+                bug("[brcm-emmc] System timer not found\n");
+                disabled = 1;
             }
 
             /* If both sd_MailBox and sd_SDHC are set, everything went OK and now we can add the device */
@@ -487,7 +266,8 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             {
                 AddDevice((struct Device *)EMMCBase);
 
-                struct Library *GIC400_Base = EMMCBase->emmc_IntNumber ? OpenLibrary("gic400.library", 0) : NULL;
+                struct Library *GIC400_Base =
+                    EMMCBase->emmc_UseInterrupts && EMMCBase->emmc_IntNumber ? OpenLibrary("gic400.library", 0) : NULL;
                 if (GIC400_Base) {
                     EMMCBase->emmc_Interrupt.is_Node.ln_Type = NT_INTERRUPT;
                     EMMCBase->emmc_Interrupt.is_Node.ln_Name = EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Name;
