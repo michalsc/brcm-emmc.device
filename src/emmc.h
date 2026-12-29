@@ -389,6 +389,7 @@ void UnitTask();
 #define ADMA2_ACT_LINK      (3 << 4)   /* link to another table */
 
 #define BOUNCE_BUFFER_SIZE  524288
+#define ADMA2_TABLE_SIZE    (512 * sizeof(ADMA2Desc))
 
 #define unlikely(x)    __builtin_expect(!!(x), 0)
 

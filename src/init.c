@@ -226,11 +226,11 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             EMMCBase->emmc_SysBase = SysBase;
             EMMCBase->emmc_DeviceTreeBase = DeviceTreeBase;
 
-            EMMCBase->emmc_ADMA2Table = AllocMem(512 * sizeof(ADMA2Desc) + 64, MEMF_PUBLIC | MEMF_CLEAR);
-            EMMCBase->emmc_ADMA2Table = (ADMA2Desc *)(((ULONG)EMMCBase->emmc_ADMA2Table + 63) & ~63);
+            APTR table_memory = AllocMem(ADMA2_TABLE_SIZE + 64, MEMF_PUBLIC | MEMF_CLEAR);
+            EMMCBase->emmc_ADMA2Table = (ADMA2Desc *)(((ULONG)table_memory + 63) & ~63);
 
-            EMMCBase->emmc_BounceBuffer = AllocMem(524288 + 64, MEMF_PUBLIC | MEMF_CLEAR);
-            EMMCBase->emmc_BounceBuffer = (void *)(((ULONG)EMMCBase->emmc_BounceBuffer + 63) & ~63);
+            APTR bounce_memory = AllocMem(BOUNCE_BUFFER_SIZE + 64, MEMF_PUBLIC | MEMF_CLEAR);
+            EMMCBase->emmc_BounceBuffer = (void *)(((ULONG)bounce_memory + 63) & ~63);
 
             EMMCBase->emmc_NeedEnsure = 1;
             
@@ -650,6 +650,10 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                 */
                 CloseDevice((struct IORequest *)&EMMCBase->emmc_TimeReq);
                 FreeMem(EMMCBase->emmc_RequestBase, 256*4);
+                if (table_memory != NULL)
+                    FreeMem(table_memory, ADMA2_TABLE_SIZE + 64);
+                if (bounce_memory != NULL)
+                    FreeMem(bounce_memory, BOUNCE_BUFFER_SIZE + 64);
                 FreeMem(base_pointer, BASE_NEG_SIZE + BASE_POS_SIZE);
                 EMMCBase = NULL;
             }
