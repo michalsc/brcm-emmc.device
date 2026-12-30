@@ -9,7 +9,6 @@
 
 #include "emmc.h"
 #include "findtoken.h"
-#include "mbox.h"
 
 #define GPT_AMIGA_RIGID_DISK_BLOCK \
     { LE32(0x3F82EEBC), LE16(0x87C9), LE16(0x4097), \

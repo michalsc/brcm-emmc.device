@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14.0)
-project(brcm-emmc VERSION 2.0.0)
+project(brcm-emmc VERSION 2.1.0)
 
 include(cmake/bin2h.cmake)
 include(cmake/verstring.cmake)
@@ -23,7 +23,7 @@ add_executable(brcm-emmc.device
     src/extfunc.c
     src/open.c
     src/findtoken.c
-    src/mbox.c
+    src/hardware.c
     src/emmc.c
     src/unittask.c
     src/io.c
@@ -45,6 +45,6 @@ target_compile_definitions(brcm-emmc.device PRIVATE
     EMMC_REVISION=${CMAKE_PROJECT_VERSION_MINOR})
 target_include_directories(brcm-emmc.device PRIVATE include)
 target_link_options(brcm-emmc.device PRIVATE -ffreestanding -nostdlib -nostartfiles -s -Wl,-e_rom_start -Wl,-T${CMAKE_CURRENT_SOURCE_DIR}/ldscript.lds)
-target_link_libraries(brcm-emmc.device devicetree gic400)
+target_link_libraries(brcm-emmc.device devicetree mailbox gic400)
 
 set_target_properties(brcm-emmc.device PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ldscript.lds)

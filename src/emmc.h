@@ -41,10 +41,8 @@ struct EMMCBase {
     APTR                emmc_ROMBase;
     APTR                emmc_TimerBase;
     APTR                emmc_DeviceTreeBase;
-    APTR                emmc_MailBox;
+    APTR                emmc_MailboxBase;   /* mailbox.resource, NULL if it is missing or older than 1.3 */
     APTR                emmc_Regs;
-    ULONG *             emmc_Request;
-    APTR                emmc_RequestBase;
     ULONG               emmc_SDHCClock;
 
     struct ConfigDev *  emmc_ConfigDev;
@@ -103,6 +101,14 @@ struct EMMCBase {
     struct EMMCUnit *   emmc_CurrentUnit;
     UBYTE               emmc_IsBCM2712;
     APTR                emmc_GioAon;
+    APTR                emmc_LedGpio;       /* NULL if there is no LED */
+    ULONG               emmc_LedMask;
+    UBYTE               emmc_LedActiveLow;
+
+    /* Memory the controller reaches by DMA, and what to add to its addresses. Start and end are 0 if there is none */
+    ULONG               emmc_DMAStart;
+    ULONG               emmc_DMAEnd;
+    ULONG               emmc_DMAOffset;
 
     struct Interrupt    emmc_Interrupt;
 };
@@ -169,7 +175,6 @@ void UnitTask();
 #define EMMC_BCM2712_PIN_SEL_SD     2
 #define EMMC_BCM2712_GIO_SD_1V8     (1UL << 3)
 #define EMMC_BCM2712_GIO_SD_VCC     (1UL << 4)
-#define EMMC_BCM2712_GIO_ACT_LED    (1UL << 9)
 
 #define SD_CLOCK_ID         400000
 #define SD_CLOCK_NORMAL     25000000
@@ -389,6 +394,7 @@ void UnitTask();
 #define ADMA2_ACT_LINK      (3 << 4)   /* link to another table */
 
 #define BOUNCE_BUFFER_SIZE  524288
+#define ADMA2_TABLE_SIZE    (512 * sizeof(ADMA2Desc))
 
 #define unlikely(x)    __builtin_expect(!!(x), 0)
 
@@ -447,6 +453,15 @@ LONG EMMC_AbortIO(struct IORequest *io asm("a1"));
     cnt = cnt - 1; delay(2, EMMCBase); }  } while(0)
 
 #define DMAF_NoSync         (1L<<4)
+
+/* Whether the controller reaches all of the buffer by DMA */
+static inline BOOL emmc_dma_reaches(const void *buffer, ULONG length, const struct EMMCBase *EMMCBase)
+{
+    ULONG address = (ULONG)buffer;
+
+    return address >= EMMCBase->emmc_DMAStart && address < EMMCBase->emmc_DMAEnd &&
+           length <= EMMCBase->emmc_DMAEnd - address;
+}
 
 void led(int on, struct EMMCBase *EMMCBase);
 void int_do_io(struct IORequest *io , struct EMMCBase * EMMCBase);
