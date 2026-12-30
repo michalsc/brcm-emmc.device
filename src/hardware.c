@@ -34,6 +34,8 @@ static void find_card_power(struct EMMCBase *EMMCBase, APTR sd, APTR DeviceTreeB
         DT_GetRegAddress(gpio.key, 0, &EMMCBase->emmc_GioAon, NULL);
 }
 
+#define GPIO_ACTIVE_LOW     1       /* in the flags of a pin */
+
 /* The activity LED. If the driver cannot switch it, or its pin belongs to somebody else, there is none */
 static void find_led(struct EMMCBase *EMMCBase, APTR DeviceTreeBase)
 {
@@ -61,6 +63,7 @@ static void find_led(struct EMMCBase *EMMCBase, APTR DeviceTreeBase)
 
     EMMCBase->emmc_LedGpio = regs;
     EMMCBase->emmc_LedMask = 1UL << (pin & 31);
+    EMMCBase->emmc_LedActiveLow = gpio.cells > 1 && (gpio.args[1] & GPIO_ACTIVE_LOW) != 0;
 }
 
 static void find_interrupt(struct EMMCBase *EMMCBase, APTR sd, APTR DeviceTreeBase)

@@ -112,12 +112,14 @@ void led(int on, struct EMMCBase *EMMCBase)
     if (EMMCBase->emmc_LedGpio == NULL)
         return;
 
+    /* The level the pin needs: high turns the LED on, or off if the device tree says that the pin is active-low */
+    BOOL high = EMMCBase->emmc_LedActiveLow ? !on : on;
+
     if (EMMCBase->emmc_IsBCM2712)
     {
         ULONG g = rd32(EMMCBase->emmc_LedGpio, 0x04);
 
-        /* 1 = ON, although the device tree says active-low */
-        if (on)
+        if (high)
             g |= EMMCBase->emmc_LedMask;
         else
             g &= ~EMMCBase->emmc_LedMask;
@@ -126,7 +128,7 @@ void led(int on, struct EMMCBase *EMMCBase)
     }
 
     /* GPSET1 and GPCLR1, for the pins from 32 on */
-    wr32(EMMCBase->emmc_LedGpio, on ? 0x20 : 0x2c, EMMCBase->emmc_LedMask);
+    wr32(EMMCBase->emmc_LedGpio, high ? 0x20 : 0x2c, EMMCBase->emmc_LedMask);
 }
 
 int adma2_build_table(ADMA2Desc *descs, uint32_t phys_addr, uint32_t byte_len)

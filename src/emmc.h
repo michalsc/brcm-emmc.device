@@ -103,6 +103,7 @@ struct EMMCBase {
     APTR                emmc_GioAon;
     APTR                emmc_LedGpio;       /* NULL if there is no LED */
     ULONG               emmc_LedMask;
+    UBYTE               emmc_LedActiveLow;
 
     /* Memory the controller reaches by DMA, and what to add to its addresses. Start and end are 0 if there is none */
     ULONG               emmc_DMAStart;
