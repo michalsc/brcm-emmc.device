@@ -149,7 +149,8 @@ static APTR FindDevice(const char *name, APTR DeviceTreeBase)
 
 APTR Init(struct ExecBase *SysBase asm("a6"))
 {
-    struct DeviceTreeBase *DeviceTreeBase = NULL;
+    APTR DeviceTreeBase = NULL;
+    APTR MailboxBase = NULL;
     struct ExpansionBase *ExpansionBase = NULL;
     struct EMMCBase *EMMCBase = NULL;
     struct CurrentBinding binding;
@@ -157,8 +158,9 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
     bug("[brcm-emmc] Init\n");
 
     DeviceTreeBase = OpenResource("devicetree.resource");
+    MailboxBase = OpenResource("mailbox.resource");
 
-    if (DeviceTreeBase != NULL)
+    if (DeviceTreeBase != NULL && MailboxBase != NULL)
     {
         APTR base_pointer = NULL;
     
@@ -210,9 +212,6 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             EMMCBase->emmc_ConfigDev = binding.cb_ConfigDev;
             EMMCBase->emmc_ROMBase = binding.cb_ConfigDev->cd_BoardAddr;
 
-            EMMCBase->emmc_RequestBase = AllocMem(256*4, MEMF_FAST);
-            EMMCBase->emmc_Request = (ULONG *)(((intptr_t)EMMCBase->emmc_RequestBase + 127) & ~127);
-
             EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Type = NT_DEVICE;
             EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Pri = EMMC_PRIORITY;
             EMMCBase->emmc_Device.dd_Library.lib_Node.ln_Name = (STRPTR)deviceName;
@@ -225,6 +224,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
 
             EMMCBase->emmc_SysBase = SysBase;
             EMMCBase->emmc_DeviceTreeBase = DeviceTreeBase;
+            EMMCBase->emmc_MailBoxBase = MailboxBase;
 
             EMMCBase->emmc_ADMA2Table = AllocMem(512 * sizeof(ADMA2Desc) + 64, MEMF_PUBLIC | MEMF_CLEAR);
             EMMCBase->emmc_ADMA2Table = (ADMA2Desc *)(((ULONG)EMMCBase->emmc_ADMA2Table + 63) & ~63);
@@ -325,42 +325,6 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                 }
             }
 
-            /* Get VC4 physical address of mailbox interface. Subsequently it will be translated to m68k physical address */
-            key = DT_OpenKey("/aliases");
-            if (key)
-            {
-                CONST_STRPTR mbox_alias = DT_GetPropValue(DT_FindProperty(key, "mailbox"));
-
-                DT_CloseKey(key);
-               
-                if (mbox_alias != NULL)
-                {
-                    key = DT_OpenKey(mbox_alias);
-
-                    if (key)
-                    {
-                        int size_cells = 1;
-                        int address_cells = 1;
-
-                        const ULONG * siz = GetPropValueRecursive(key, "#size-cells", DeviceTreeBase);
-                        const ULONG * addr = GetPropValueRecursive(key, "#address-cells", DeviceTreeBase);
-
-                        if (siz != NULL)
-                            size_cells = *siz;
-                        
-                        if (addr != NULL)
-                            address_cells = *addr;
-
-                        const ULONG *reg = DT_GetPropValue(DT_FindProperty(key, "reg"));
-
-                        EMMCBase->emmc_MailBox = (APTR)reg[address_cells - 1];
-
-                        DT_CloseKey(key);
-                    }
-                }
-                DT_CloseKey(key);
-            }
-
             /* Open /aliases and find out the "link" to the emmc */
             key = DT_OpenKey("/aliases");
             if (key)
@@ -436,10 +400,8 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                     EMMCBase->emmc_IsBCM2712 = 1;
                     EMMCBase->emmc_Regs = (APTR)0xf2fff000;
                     EMMCBase->emmc_GioAon = (APTR)0xf2517c00;
-                    if (EMMCBase->emmc_MailBox == NULL)
-                        EMMCBase->emmc_MailBox = (APTR)0xf4013880;
-                    bug("[brcm-emmc] BCM2712 SDHCI @ %08lx, Mailbox @ %08lx\n",
-                        (ULONG)EMMCBase->emmc_Regs, (ULONG)EMMCBase->emmc_MailBox);
+                    bug("[brcm-emmc] BCM2712 SDHCI @ %08lx\n",
+                        (ULONG)EMMCBase->emmc_Regs);
                 }
             }
 
@@ -469,13 +431,10 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                 ULONG phys_vc4 = reg[address_cells - 1];
                 ULONG phys_cpu = reg[address_cells + cpu_address_cells - 1];
 
-                if (EMMCBase->emmc_MailBox != 0)
-                    EMMCBase->emmc_MailBox = (APTR)((ULONG)EMMCBase->emmc_MailBox - phys_vc4 + phys_cpu);
                 if (EMMCBase->emmc_Regs != 0)
                     EMMCBase->emmc_Regs = (APTR)((ULONG)EMMCBase->emmc_Regs - phys_vc4 + phys_cpu);
 
                 if (EMMCBase->emmc_Verbose > 0) {
-                    bug("[brcm-emmc] Mailbox at %08lx\n", (ULONG)EMMCBase->emmc_MailBox);
                     bug("[brcm-emmc] EMMC regs at %08lx\n", (ULONG)EMMCBase->emmc_Regs);
                 }
 
@@ -483,7 +442,7 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
             }
 
             /* If both sd_MailBox and sd_SDHC are set, everything went OK and now we can add the device */
-            if (EMMCBase->emmc_MailBox != NULL && EMMCBase->emmc_Regs != NULL && disabled == 0)
+            if (EMMCBase->emmc_Regs != NULL && disabled == 0)
             {
                 AddDevice((struct Device *)EMMCBase);
 
@@ -649,7 +608,6 @@ APTR Init(struct ExecBase *SysBase asm("a6"))
                     return NULL instead
                 */
                 CloseDevice((struct IORequest *)&EMMCBase->emmc_TimeReq);
-                FreeMem(EMMCBase->emmc_RequestBase, 256*4);
                 FreeMem(base_pointer, BASE_NEG_SIZE + BASE_POS_SIZE);
                 EMMCBase = NULL;
             }

@@ -41,10 +41,8 @@ struct EMMCBase {
     APTR                emmc_ROMBase;
     APTR                emmc_TimerBase;
     APTR                emmc_DeviceTreeBase;
-    APTR                emmc_MailBox;
+    APTR                emmc_MailBoxBase;
     APTR                emmc_Regs;
-    ULONG *             emmc_Request;
-    APTR                emmc_RequestBase;
     ULONG               emmc_SDHCClock;
 
     struct ConfigDev *  emmc_ConfigDev;
